@@ -1,0 +1,87 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MaturAI Viewer</title><style>
+:root{--g:#70e000;--bg:#07110b;--muted:#9bb3a3}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f4fff7;font:15px system-ui;min-height:100svh}
+header{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #ffffff14}.brand{font-weight:900;letter-spacing:.4px}
+select,button{border:1px solid #ffffff20;background:#09130d;color:white;border-radius:12px;padding:9px 13px;font-weight:700}button.primary{background:var(--g);color:#07110b;border:0}
+.pill{font-size:12px;color:var(--muted);margin-left:auto;text-align:right;line-height:1.4}.ok{color:var(--g)}
+main{position:relative;height:calc(100svh - 61px)}video,img,canvas.overlay{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}video,img{background:#020503;z-index:1}canvas.overlay{background:transparent!important;z-index:2}
+canvas.overlay{pointer-events:none}
+.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center;padding:24px}
+.menu{position:fixed;right:14px;top:64px;width:min(340px,calc(100vw - 28px));background:#07100bf2;border:1px solid #ffffff18;border-radius:18px;padding:16px;z-index:5;backdrop-filter:blur(16px)}.menu h2{font-size:15px;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.grid button.active{background:var(--g);color:#07110b;border-color:transparent}
+.field{margin-top:12px}.field label{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-bottom:6px}.field input[type=range]{width:100%;accent-color:var(--g);padding:0}
+.hint{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.45}.hidden{display:none!important}
+.debugbox{position:fixed;left:10px;bottom:10px;max-width:min(520px,95vw);max-height:34vh;overflow:auto;background:#000e;border:1px solid #70e00088;border-radius:12px;padding:10px;z-index:9;color:#baff84;font:11px/1.35 monospace;white-space:pre-wrap}
+</style></head><body>
+<header>
+  <span class="brand">MaturAI</span>
+  <select id="cams"></select>
+  <button id="mode">MJPEG</button>
+  <button id="settings">Qualidade</button>
+  <div class="pill"><span id="state">—</span><br><span id="stats"></span></div>
+</header>
+<main>
+  <video id="video" autoplay muted playsinline class="hidden"></video>
+  <img id="img" alt="" class="hidden">
+  <canvas id="overlay" class="overlay"></canvas>
+  <div id="empty" class="empty">Nenhuma câmera online ainda.</div>
+</main>
+<aside id="menu" class="menu hidden"><h2>Qualidade do recebimento</h2>
+  <div class="grid" id="fpsBtns"></div>
+  <div class="field"><label><span>Bitrate alvo</span><b id="brLabel"></b></label><input id="bitrate" type="range" min="500" max="20000" step="500"></div>
+  <p class="hint">WebRTC usa bitrate/FPS direto. No MJPEG, o hub busca a qualidade JPEG que cabe no bitrate.</p>
+</aside>
+<pre id="debugBox" class="debugbox hidden"></pre>
+<script>
+'use strict';
+const $ = s => document.querySelector(s);
+const video=$('#video'), img=$('#img'), overlay=$('#overlay'), ctx=overlay.getContext('2d');
+const FPS=[5,10,15,24,30];
+const cfg={fps:+localStorage.maturaiVFps||5,bitrate:+localStorage.maturaiVBitrate||700};
+let camId=localStorage.maturaiVCam||null,mode='webrtc',pc=null,pcToken=0;
+let currentKey='',pollTimer=null,statsTimer=null,reconnectTimer=null,reconnectDelay=3000;
+let lastDets=[],lastSize=null,DEBUG=false,debugLines=[];
+function preferVideoCodecs(transceiver){try{const caps=RTCRtpReceiver.getCapabilities?.('video')?.codecs||[];const wanted=['video/H264','video/VP8'];const ordered=[...wanted.flatMap(m=>caps.filter(c=>c.mimeType===m)),...caps.filter(c=>!wanted.includes(c.mimeType))];if(ordered.length)transceiver.setCodecPreferences(ordered)}catch(e){debugLog('codec.preference.error',{message:e.message})}}
+function debugLog(event,data={}){if(!DEBUG)return;debugLines.push(`${new Date().toLocaleTimeString()} ${event} ${JSON.stringify(data)}`);if(debugLines.length>120)debugLines.shift();$('#debugBox').textContent=debugLines.join('\n')}
+async function initDebug(){try{DEBUG=!!(await (await fetch('/api/debug/config',{cache:'no-store'})).json()).enabled}catch{}$('#debugBox').classList.toggle('hidden',!DEBUG)}
+function setState(t){$('#state').textContent=t;$('#state').classList.toggle('ok',/connected|mjpeg/i.test(t))}
+function stopPeer(){pcToken++;const old=pc;pc=null;if(old&&old.signalingState!=='closed')old.close();video.srcObject=null}
+function waitIce(localPc,timeout=5000){if(localPc.iceGatheringState==='complete')return Promise.resolve();return new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;clearTimeout(timer);localPc.removeEventListener('icegatheringstatechange',change);resolve()};const change=()=>{if(localPc.iceGatheringState==='complete')finish()};const timer=setTimeout(finish,timeout);localPc.addEventListener('icegatheringstatechange',change)})}
+async function startWebrtc(force=false){
+ const key=`webrtc:${camId}:${cfg.fps}:${cfg.bitrate}`;
+ if(!force&&currentKey===key&&pc&&['new','connecting','connected'].includes(pc.connectionState))return;
+ currentKey=key;clearTimeout(reconnectTimer);reconnectTimer=null;stopPeer();img.src='';img.classList.add('hidden');video.classList.remove('hidden');
+ const token=pcToken,localPc=new RTCPeerConnection({bundlePolicy:'max-bundle'});pc=localPc;
+ const transceiver=localPc.addTransceiver('video',{direction:'recvonly'});preferVideoCodecs(transceiver);
+ localPc.ontrack=e=>{if(pc!==localPc||token!==pcToken)return;video.srcObject=e.streams[0]||new MediaStream([e.track]);video.play().catch(()=>{})};
+ localPc.onconnectionstatechange=()=>{if(pc!==localPc)return;setState(`PC ${localPc.connectionState} · ICE ${localPc.iceConnectionState}`);if(localPc.connectionState==='connected')reconnectDelay=3000;if(localPc.connectionState==='failed')scheduleReconnect()};
+ try{
+  const offer=await localPc.createOffer();await localPc.setLocalDescription(offer);await waitIce(localPc);
+  if(pc!==localPc||token!==pcToken||localPc.signalingState!=='have-local-offer')return;
+  const res=await fetch('/api/offer/viewer',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({camera_id:camId,fps:cfg.fps,bitrate_kbps:cfg.bitrate,sdp:localPc.localDescription.sdp,type:localPc.localDescription.type})});
+  if(!res.ok)throw Error(await res.text());const answer=await res.json();
+  if(pc!==localPc||token!==pcToken||localPc.signalingState!=='have-local-offer')return;
+  await localPc.setRemoteDescription(answer);debugLog('webrtc.ok',{camera_id:camId});
+ }catch(e){if(pc===localPc){debugLog('webrtc.error',{message:e.message,state:localPc.signalingState});setState('erro: '+e.message.slice(0,70));scheduleReconnect()}}
+}
+function startMjpeg(force=false){
+ const key=`mjpeg:${camId}:${cfg.fps}:${cfg.bitrate}`;if(!force&&currentKey===key&&img.src)return;currentKey=key;clearTimeout(reconnectTimer);reconnectTimer=null;stopPeer();video.classList.add('hidden');img.classList.remove('hidden');
+ const url=`/api/mjpeg/${encodeURIComponent(camId)}?fps=${cfg.fps}&bitrate_kbps=${cfg.bitrate}&q=65&_=${Date.now()}`;img.onerror=()=>{setState('MJPEG desconectado');scheduleReconnect()};img.onload=()=>setState(`MJPEG · ${cfg.fps} fps`);img.src=url;debugLog('mjpeg.start',{url})
+}
+async function ensureStream(force=false){if(!camId)return;if(mode==='webrtc')await startWebrtc(force);else startMjpeg(force);startPolling();startStats()}
+function scheduleReconnect(){if(reconnectTimer||document.hidden)return;reconnectTimer=setTimeout(()=>{reconnectTimer=null;ensureStream(true)},reconnectDelay);reconnectDelay=Math.min(30000,reconnectDelay*2)}
+function stopAll(){clearTimeout(reconnectTimer);clearInterval(pollTimer);clearInterval(statsTimer);reconnectTimer=pollTimer=statsTimer=null;currentKey='';stopPeer();img.src='';ctx.clearRect(0,0,overlay.width,overlay.height)}
+async function refreshCams(){try{const data=await (await fetch('/api/status',{cache:'no-store'})).json(),online=(data.cameras||[]).filter(c=>c.online),sel=$('#cams');if(!online.length){sel.innerHTML='<option>—</option>';$('#empty').classList.remove('hidden');camId=null;stopAll();return}const before=camId;if(!online.some(c=>c.id===camId))camId=online[0].id;sel.innerHTML=online.map(c=>`<option value="${c.id}" ${c.id===camId?'selected':''}>${c.id}${c.width?' · '+c.width+'×'+c.height:''}</option>`).join('');$('#empty').classList.add('hidden');if(before!==camId||!currentKey)await ensureStream(true)}catch(e){setState('hub indisponível');debugLog('status.error',{message:e.message})}}
+function startPolling(){clearInterval(pollTimer);pollTimer=setInterval(pollDetections,Math.max(150,Math.round(1000/cfg.fps)))}
+function startStats(){clearInterval(statsTimer);statsTimer=setInterval(showStats,2000)}
+async function pollDetections(){if(!camId)return;try{const d=await (await fetch(`/api/detections/${encodeURIComponent(camId)}`,{cache:'no-store'})).json();lastDets=d.detections||[];drawOverlay(d.width,d.height)}catch{}}
+function drawOverlay(srcW,srcH){const el=mode==='webrtc'?video:img,rect=el.getBoundingClientRect(),w=Math.round(rect.width),h=Math.round(rect.height);if(!w||!h)return;if(lastSize?.w!==w||lastSize?.h!==h){overlay.width=w;overlay.height=h;lastSize={w,h}}ctx.clearRect(0,0,w,h);if(!srcW||!srcH)return;const scale=Math.min(w/srcW,h/srcH),ox=(w-srcW*scale)/2,oy=(h-srcH*scale)/2;ctx.lineWidth=2;ctx.font='12px system-ui';ctx.textBaseline='top';for(const d of lastDets){const x=ox+d.x1*srcW*scale,y=oy+d.y1*srcH*scale,bw=(d.x2-d.x1)*srcW*scale,bh=(d.y2-d.y1)*srcH*scale,label=`${d.label||'objeto'} ${Math.round((d.confidence||0)*100)}%`;ctx.strokeStyle='#70e000';ctx.strokeRect(x,y,bw,bh);const tw=ctx.measureText(label).width;ctx.fillStyle='#70e000';ctx.fillRect(x,Math.max(0,y-17),tw+8,17);ctx.fillStyle='#07110b';ctx.fillText(label,x+4,Math.max(1,y-15))}}
+async function showStats(){if(mode==='mjpeg'){ $('#stats').textContent=`MJPEG · ${cfg.fps} fps · ${brText(cfg.bitrate)}`;return}const localPc=pc;if(!localPc)return;try{const reports=await localPc.getStats();let codec='';reports.forEach(r=>{if(r.type==='codec'&&r.mimeType?.startsWith('video/'))codec=r.mimeType.slice(6);if(r.type==='inbound-rtp'&&(r.kind==='video'||r.mediaType==='video'))$('#stats').textContent=`${r.frameWidth||'?'}×${r.frameHeight||'?'} · ${Math.round(r.framesPerSecond||0)} fps · ${codec}`})}catch{}}
+function brText(v){return v>=1000?(v/1000).toFixed(v%1000?1:0)+' Mbps':v+' Kbps'}
+function renderControls(){$('#fpsBtns').innerHTML=FPS.map(f=>`<button data-fps="${f}" class="${cfg.fps===f?'active':''}">${f}</button>`).join('');$('#bitrate').value=cfg.bitrate;$('#brLabel').textContent=brText(cfg.bitrate);document.querySelectorAll('#fpsBtns button').forEach(b=>b.onclick=async()=>{cfg.fps=+b.dataset.fps;localStorage.maturaiVFps=cfg.fps;renderControls();await ensureStream(true)})}
+$('#cams').onchange=async e=>{camId=e.target.value;localStorage.maturaiVCam=camId;currentKey='';reconnectDelay=3000;await ensureStream(true)};
+$('#mode').onclick=async()=>{mode=mode==='webrtc'?'mjpeg':'webrtc';$('#mode').textContent=mode==='webrtc'?'MJPEG':'WebRTC';currentKey='';reconnectDelay=3000;await ensureStream(true)};
+$('#settings').onclick=()=>$('#menu').classList.toggle('hidden');
+$('#bitrate').onchange=async e=>{cfg.bitrate=+e.target.value;localStorage.maturaiVBitrate=cfg.bitrate;renderControls();await ensureStream(true)};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)clearInterval(pollTimer);else{startPolling();if(camId&&!currentKey)ensureStream(true)}});addEventListener('beforeunload',stopAll);
+renderControls();initDebug();refreshCams();setInterval(refreshCams,3000);
+</script></body></html>

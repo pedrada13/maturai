@@ -1,0 +1,255 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MaturAI Viewer</title><style>
+:root{--g:#70e000;--bg:#07110b;--muted:#9bb3a3}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f4fff7;font:15px system-ui;min-height:100svh}
+header{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #ffffff14}.brand{font-weight:900;letter-spacing:.4px}
+select,button{border:1px solid #ffffff20;background:#09130d;color:white;border-radius:12px;padding:9px 13px;font-weight:700}button.primary{background:var(--g);color:#07110b;border:0}
+.pill{font-size:12px;color:var(--muted);margin-left:auto;text-align:right;line-height:1.4}.ok{color:var(--g)}
+main{position:relative;height:calc(100svh - 61px)}video,img,canvas.overlay{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#020503}
+canvas.overlay{pointer-events:none}
+.empty{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);text-align:center;padding:24px}
+.menu{position:fixed;right:14px;top:64px;width:min(340px,calc(100vw - 28px));background:#07100bf2;border:1px solid #ffffff18;border-radius:18px;padding:16px;z-index:5;backdrop-filter:blur(16px)}.menu h2{font-size:15px;margin:0 0 10px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.grid button.active{background:var(--g);color:#07110b;border-color:transparent}
+.field{margin-top:12px}.field label{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-bottom:6px}.field input[type=range]{width:100%;accent-color:var(--g);padding:0}
+.hint{font-size:12px;color:var(--muted);margin-top:10px;line-height:1.45}.hidden{display:none!important}
+.debugbox{position:fixed;left:10px;bottom:10px;max-width:min(520px,95vw);max-height:34vh;overflow:auto;background:#000e;border:1px solid #70e00088;border-radius:12px;padding:10px;z-index:9;color:#baff84;font:11px/1.35 monospace;white-space:pre-wrap}
+</style></head><body>
+<header>
+  <span class="brand">MaturAI</span>
+  <select id="cams"></select>
+  <button id="mode">MJPEG</button>
+  <button id="settings">Qualidade</button>
+  <div class="pill"><span id="state">—</span><br><span id="stats"></span></div>
+</header>
+<main>
+  <video id="video" autoplay muted playsinline class="hidden"></video>
+  <img id="img" alt="" class="hidden">
+  <canvas id="overlay" class="overlay"></canvas>
+  <div id="empty" class="empty">Nenhuma câmera online ainda.</div>
+</main>
+<aside id="menu" class="menu hidden"><h2>Qualidade do recebimento</h2>
+  <div class="grid" id="fpsBtns"></div>
+  <div class="field"><label><span>Bitrate alvo</span><b id="brLabel"></b></label><input id="bitrate" type="range" min="500" max="20000" step="500"></div>
+  <p class="hint">WebRTC usa bitrate/FPS direto. No MJPEG, o hub busca a qualidade JPEG que cabe no bitrate.</p>
+</aside>
+<pre id="debugBox" class="debugbox hidden"></pre>
+<script>
+'use strict';
+/* ============================== estado ============================== */
+const $ = s => document.querySelector(s);
+const video = ('#video'), img =('#img'), overlay = $('#overlay'), ctx = overlay.getContext('2d');
+const FPS = [5, 10, 15, 24, 30];
+const cfg = {
+  fps:     +localStorage.maturaiVFps     || 10,
+  bitrate: +localStorage.maturaiVBitrate || 4000,
+};
+let camId = null, mode = 'webrtc', pc = null, streamUrl = null;
+let pollTimer = null, statsTimer = null, reconnectTimer = null, reconnectDelay = 3000;
+let lastDets = [], lastSize = null;
+
+/* ============================== debug ============================== */
+let DEBUG = false;
+const debugLines = [];
+function debugLog(event, data = {}) {
+  if (!DEBUG) return;
+  debugLines.push(`newDate().toLocaleTimeString(){new Date().toLocaleTimeString()}newDate().toLocaleTimeString(){event} ${JSON.stringify(data)}`);
+  if (debugLines.length > 120) debugLines.shift();
+  $('#debugBox').textContent = debugLines.join('\n');
+}
+async function initDebug() {
+  try { DEBUG = !!(await (await fetch('/api/debug/config', {cache:'no-store'})).json()).enabled; } catch {}
+  $('#debugBox').classList.toggle('hidden', !DEBUG);
+}
+
+/* ============================== status / câmeras ============================== */
+async function refreshCams() {
+  let cams = [];
+  try { cams = (await (await fetch('/api/status', {cache:'no-store'})).json()).cameras || []; } catch {}
+  const sel = $('#cams');
+  const online = cams.filter(c => c.online);
+  if (!online.length) {
+    sel.innerHTML = '<option>—</option>';
+    $('#empty').classList.remove('hidden');
+    stopAll();
+    return;
+  }
+  if (!online.some(c => c.id === camId)) camId = online[0].id;
+  sel.innerHTML = online.map(c =>
+    `<option value="c.id"{c.id}"c.id"{c.id === camId ? 'selected' : ''}>c.id{c.id}c.id{c.width ? ' · ' + c.width + '×' + c.height : ''}</option>`).join('');
+  $('#empty').classList.add('hidden');
+  ensureStream();
+}
+
+/* ============================== WebRTC ============================== */
+function waitIce(pc) {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise(res => pc.addEventListener('icegatheringstatechange',
+    function f() { if (pc.iceGatheringState === 'complete') { pc.removeEventListener('icegatheringstatechange', f); res(); } }));
+}
+async function startWebrtc() {
+  pc?.close();
+  pc = new RTCPeerConnection({bundlePolicy:'max-bundle'});
+  pc.addTransceiver('video', {direction:'recvonly'});
+  pc.ontrack = e => {
+    video.srcObject = e.streams[0];
+    video.classList.remove('hidden'); img.classList.add('hidden');
+  };
+  pc.onconnectionstatechange = () => {
+    setState(`PC ${pc.connectionState}`);
+    if (pc.connectionState === 'failed') scheduleReconnect();
+    if (pc.connectionState === 'connected') reconnectDelay = 3000;
+  };
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await waitIce(pc);
+  const res = await fetch('/api/offer/viewer', {
+    method:'POST', headers:{'content-type':'application/json'},
+    body: JSON.stringify({camera_id: camId, sdp: pc.localDescription.sdp, type: pc.localDescription.type}),
+  });
+  if (!res.ok) throw new Error(await res.text());
+  await pc.setRemoteDescription(await res.json());
+  debugLog('webrtc.ok', {camera_id: camId});
+}
+
+/* ============================== MJPEG ============================== */
+async function startMjpeg() {
+  const url = `/api/mjpeg/encodeURIComponent(camId)?fps={encodeURIComponent(camId)}?fps=encodeURIComponent(camId)?fps={cfg.fps}&bitrate_kbps=${cfg.bitrate}&q=76`;
+  img.src = url;
+  img.classList.remove('hidden'); video.classList.add('hidden');
+  streamUrl = url;
+  img.onerror = () => scheduleReconnect();
+  debugLog('mjpeg.start', {url});
+}
+
+/* ============================== orquestração ============================== */
+function stopAll() {
+  clearTimeout(reconnectTimer); reconnectTimer = null;
+  clearInterval(pollTimer); clearInterval(statsTimer);
+  pc?.close(); pc = null;
+  if (streamUrl) { img.src = ''; URL.revokeObjectURL?.(streamUrl); streamUrl = null; }
+  video.srcObject = null;
+  ctx.clearRect(0, 0, overlay.width, overlay.height);
+}
+async function ensureStream() {
+  if (!camId) return;
+  try {
+    mode === 'webrtc' ? await startWebrtc() : await startMjpeg();
+    startPolling(); startStats();
+  } catch (e) {
+    debugLog('stream.error', {message: e.message});
+    setState('erro: ' + e.message.slice(0, 60));
+    scheduleReconnect();
+  }
+}
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+    await ensureStream();
+  }, reconnectDelay);
+}
+function startPolling() {
+  clearInterval(pollTimer);
+  pollTimer = setInterval(pollDetections, Math.max(100, Math.round(1000 / cfg.fps)));
+}
+function startStats() {
+  clearInterval(statsTimer);
+  statsTimer = setInterval(showStats, 2000);
+}
+
+/* ============================== detecções ============================== */
+async function pollDetections() {
+  if (!camId) return;
+  try {
+    const d = await (await fetch(`/api/detections/${encodeURIComponent(camId)}`, {cache:'no-store'})).json();
+    lastDets = d.detections || [];
+    drawOverlay(d.width, d.height);
+  } catch {}
+}
+function drawOverlay(srcW, srcH) {
+  // dimensiona o canvas ao tamanho exibido do vídeo/imagem
+  const el = mode === 'webrtc' ? video : img;
+  const rect = el.getBoundingClientRect();
+  const w = Math.round(rect.width), h = Math.round(rect.height);
+  if (!w || !h) return;
+  if (lastSize?.w !== w || lastSize?.h !== h) {
+    overlay.width = w; overlay.height = h;
+    lastSize = {w, h};
+  }
+  ctx.clearRect(0, 0, w, h);
+  if (!srcW || !srcH) return;
+
+  // letterbox "contain": calcula escala e offset reais
+  const scale = Math.min(w / srcW, h / srcH);
+  const ox = (w - srcW * scale) / 2, oy = (h - srcH * scale) / 2;
+
+  ctx.lineWidth = 2; ctx.font = '12px system-ui'; ctx.textBaseline = 'top';
+  for (const d of lastDets) {
+    const x = ox + d.x1 * srcW * scale, y = oy + d.y1 * srcH * scale;
+    const bw = (d.x2 - d.x1) * srcW * scale, bh = (d.y2 - d.y1) * srcH * scale;
+    ctx.strokeStyle = '#70e000';
+    ctx.strokeRect(x, y, bw, bh);
+    const label = `d.label??′′{d.label ?? ''}d.label??′′{(d.confidence * 100).toFixed(0)}%`;
+    const tw = ctx.measureText(label).width;
+    ctx.fillStyle = '#70e000';
+    ctx.fillRect(x, y - 15, tw + 8, 15);
+    ctx.fillStyle = '#07110b';
+    ctx.fillText(label, x + 4, y - 14);
+  }
+}
+
+/* ============================== stats ============================== */
+async function showStats() {
+  if (mode === 'webrtc' && pc) {
+    (await pc.getStats()).forEach(r => {
+      if (r.type === 'inbound-rtp' && r.kind === 'video')
+        $('#stats').textContent =
+          `r.frameWidth∣∣′?′×{r.frameWidth||'?'}×r.frameWidth∣∣′?′×{r.frameHeight||'?'} · Math.round(r.framesPerSecond∣∣0)fps⋅{Math.round(r.framesPerSecond||0)} fps ·Math.round(r.framesPerSecond∣∣0)fps⋅{Math.round((r.bytesReceived||0)/1024)} KB`;
+    });
+  } else if (mode === 'mjpeg') {
+    ('#stats').textContent = `MJPEG ·{cfg.fps} fps · ${cfg.bitrate >= 1000 ? (cfg.bitrate/1000)+' Mbps' : cfg.bitrate+' Kbps'}`;
+  }
+}
+function setState(t) { ('#state').textContent = t;('#state').classList.toggle('ok', /connected/i.test(t)); }
+
+/* ============================== UI ============================== */
+function brText(v) { return v >= 1000 ? (v/1000).toFixed(v % 1000 ? 1 : 0)+' Mbps' : v+' Kbps'; }
+function renderControls() {
+  $('#fpsBtns').innerHTML = FPS.map(f =>
+    `<button data-fps="f"class="{f}" class="f"class="{cfg.fps===f?'active':''}">${f}</button>`).join('');
+  $('#bitrate').value = cfg.bitrate;
+  $('#brLabel').textContent = brText(cfg.bitrate);
+  document.querySelectorAll('#fpsBtns button').forEach(b => b.onclick = async () => {
+    cfg.fps = +b.dataset.fps; localStorage.maturaiVFps = cfg.fps;
+    renderControls(); await ensureStream();
+  });
+}
+$('#cams').onchange = async e => {
+  camId = e.target.value; localStorage.maturaiVCam = camId;
+  reconnectDelay = 3000;
+  await ensureStream();
+};
+$('#mode').onclick = async () => {
+  mode = mode === 'webrtc' ? 'mjpeg' : 'webrtc';
+  $('#mode').textContent = mode === 'webrtc' ? 'MJPEG' : 'WebRTC';
+  reconnectDelay = 3000;
+  await ensureStream();
+};
+('#settings').onclick = () =>('#menu').classList.toggle('hidden');
+$('#bitrate').oninput = async e => {
+  cfg.bitrate = +e.target.value; localStorage.maturaiVBitrate = cfg.bitrate;
+  renderControls();
+  if (mode === 'mjpeg') await ensureStream();          // bitrate vai na URL
+  else {                                               // WebRTC: aplica no receiver via renegotiation simples
+    await ensureStream();
+  }
+};
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { clearInterval(pollTimer); pollTimer = null; }
+  else if (camId && !pollTimer) startPolling();
+});
+
+renderControls();
+initDebug();
+refreshCams();
+setInterval(refreshCams, 3000);
+</script></body></html>
