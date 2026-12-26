@@ -163,6 +163,30 @@ class Hub:
         # SDP cap e best-effort. WebRTC ainda pode reduzir em congestionamento.
         limited=RTCSessionDescription(sdp=cap_video_sdp(ans.sdp,kbps),type=ans.type); await pc.setLocalDescription(limited)
         return web.json_response({'sdp':pc.localDescription.sdp,'type':pc.localDescription.type})
+    async def health(self,r):
+        online_count=sum(1 for c in self.cameras.values() if c.online())
+        return web.json_response({'ok':True,'app':'maturai','runtime':'python','yolo_loaded':self.detector is not None,'cameras_online':online_count})
+    async def upload_frame(self,r):
+        cid=r.match_info['cam_id'].strip()
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,32}',cid): raise web.HTTPBadRequest(text='camera_id invalido')
+        data=await r.read()
+        if not data: raise web.HTTPBadRequest(text='frame vazio')
+        def decode_jpeg(raw):
+            arr=np.frombuffer(raw,dtype=np.uint8)
+            return cv2.imdecode(arr,cv2.IMREAD_COLOR)
+        img=await asyncio.to_thread(decode_jpeg,data)
+        if img is None: raise web.HTTPBadRequest(text='jpeg invalido')
+        cam=self.camera(cid)
+        if cam.source_pc is not None:
+            old=cam.source_pc; cam.source_pc=None
+            self.task(old.close()); self.pcs.discard(old)
+        now=time.monotonic()
+        cam.height,cam.width=img.shape[:2]; cam.last_seen=now; cam.received+=1
+        async with cam.condition:
+            cam.frames.append((now,img)); cam.condition.notify_all()
+        if self.detector and (not cam.detect_task or cam.detect_task.done()):
+            cam.detect_task=self.task(self.detect_loop(cam))
+        return web.json_response({'ok':True,'received':cam.received,'detect_ms':round(cam.detect_ms,1)})
     async def status(self,r):
         now=time.monotonic(); cams=[]
         for cid,c in sorted(self.cameras.items()): cams.append({'id':cid,'online':c.online(),'age_ms':round((now-c.last_seen)*1000) if c.last_seen else None,'width':c.width,'height':c.height,'received':c.received,'buffered':len(c.frames),'delay_ms':self.delay_ms,'output_fps':self.fps,'detections':len(c.detections),'detect_ms':round(c.detect_ms,1),'detect_fps':round(c.detect_fps,1)})
@@ -209,7 +233,8 @@ class Hub:
         for t in list(self.tasks):t.cancel()
         await asyncio.gather(*(p.close() for p in list(self.pcs)),return_exceptions=True)
     def app(self):
-        a=web.Application(client_max_size=2*1024*1024); a.router.add_get('/',self.index); a.router.add_get('/{name:camera|viewer}',self.page)
+        a=web.Application(client_max_size=6*1024*1024); a.router.add_get('/',self.index); a.router.add_get('/{name:camera|viewer}',self.page)
+        a.router.add_get('/api/health',self.health); a.router.add_post('/api/upload/{cam_id}',self.upload_frame)
         a.router.add_post('/api/offer/camera',self.offer_camera); a.router.add_post('/api/offer/viewer',self.offer_viewer); a.router.add_get('/api/status',self.status); a.router.add_get('/api/detections/{cam_id}',self.detections); a.router.add_get('/api/frame/{cam_id}',self.snapshot); a.router.add_get('/api/mjpeg/{cam_id}',self.mjpeg); a.router.add_get('/api/debug/config',self.debug_config); a.router.add_post('/api/debug/client',self.debug_client); a.router.add_get('/api/debug/dump',self.debug_dump); a.on_shutdown.append(self.shutdown); return a
 
 def tls_context(cert,key):
