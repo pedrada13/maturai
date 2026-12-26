@@ -40,7 +40,7 @@ const cfg={fps:+localStorage.maturaiVFps||5,bitrate:+localStorage.maturaiVBitrat
 let camId=localStorage.maturaiVCam||null,mode='webrtc',pc=null,pcToken=0;
 let currentKey='',pollTimer=null,statsTimer=null,reconnectTimer=null,reconnectDelay=3000;
 let lastDets=[],lastSize=null,DEBUG=false,debugLines=[];
-function preferVideoCodecs(transceiver){try{const caps=RTCRtpReceiver.getCapabilities?.('video')?.codecs||[];const wanted=['video/H264','video/VP8'];const ordered=[...wanted.flatMap(m=>caps.filter(c=>c.mimeType===m)),...caps.filter(c=>!wanted.includes(c.mimeType))];if(ordered.length)transceiver.setCodecPreferences(ordered)}catch(e){debugLog('codec.preference.error',{message:e.message})}}
+function preferVideoCodecs(transceiver){try{const caps=RTCRtpReceiver.getCapabilities?.('video')?.codecs||[];const wanted=['video/VP8','video/H264'];const ordered=[...wanted.flatMap(m=>caps.filter(c=>c.mimeType===m)),...caps.filter(c=>!wanted.includes(c.mimeType))];if(ordered.length)transceiver.setCodecPreferences(ordered)}catch(e){debugLog('codec.preference.error',{message:e.message})}}
 function debugLog(event,data={}){if(!DEBUG)return;debugLines.push(`${new Date().toLocaleTimeString()} ${event} ${JSON.stringify(data)}`);if(debugLines.length>120)debugLines.shift();$('#debugBox').textContent=debugLines.join('\n')}
 async function initDebug(){try{DEBUG=!!(await (await fetch('/api/debug/config',{cache:'no-store'})).json()).enabled}catch{}$('#debugBox').classList.toggle('hidden',!DEBUG)}
 function setState(t){$('#state').textContent=t;$('#state').classList.toggle('ok',/connected|mjpeg/i.test(t))}
@@ -65,7 +65,7 @@ async function startWebrtc(force=false){
 }
 function startMjpeg(force=false){
  const key=`mjpeg:${camId}:${cfg.fps}:${cfg.bitrate}`;if(!force&&currentKey===key&&img.src)return;currentKey=key;clearTimeout(reconnectTimer);reconnectTimer=null;stopPeer();video.classList.add('hidden');img.classList.remove('hidden');
- const url=`/api/mjpeg/${encodeURIComponent(camId)}?fps=${cfg.fps}&bitrate_kbps=${cfg.bitrate}&q=65&_=${Date.now()}`;img.onerror=()=>{setState('MJPEG desconectado');scheduleReconnect()};img.onload=()=>setState(`MJPEG · ${cfg.fps} fps`);img.src=url;debugLog('mjpeg.start',{url})
+ const url=`/api/mjpeg/${encodeURIComponent(camId)}?fps=${cfg.fps}&bitrate_kbps=${cfg.bitrate}&q=92&_=${Date.now()}`;img.onerror=()=>{setState('MJPEG desconectado');scheduleReconnect()};img.onload=()=>setState(`MJPEG · ${cfg.fps} fps`);img.src=url;debugLog('mjpeg.start',{url})
 }
 async function ensureStream(force=false){if(!camId)return;if(mode==='webrtc')await startWebrtc(force);else startMjpeg(force);startPolling();startStats()}
 function scheduleReconnect(){if(reconnectTimer||document.hidden)return;reconnectTimer=setTimeout(()=>{reconnectTimer=null;ensureStream(true)},reconnectDelay);reconnectDelay=Math.min(30000,reconnectDelay*2)}

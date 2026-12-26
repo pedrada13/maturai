@@ -55,7 +55,9 @@ class BufferedCameraTrack(MediaStreamTrack):
             img=self.camera.choose()
         if img is None: img=np.zeros((540,960,3),dtype=np.uint8)
         self.last=img
-        frame=VideoFrame.from_ndarray(img,format='bgr24'); frame.pts=int(self.index*CLOCK/self.fps); frame.time_base=TB; self.index+=1
+        img=np.ascontiguousarray(img)
+        frame=VideoFrame.from_ndarray(img,format='bgr24')
+        frame.pts=int(self.index*CLOCK/self.fps); frame.time_base=TB; self.index+=1
         return frame
 
 class YoloDetector:
@@ -81,11 +83,11 @@ class YoloDetector:
         return out,(time.perf_counter()-st)*1000
 
 def prefer_video_codecs(transceiver):
-    """Prioriza H.264 e preserva VP8 como fallback."""
+    """Prioriza VP8 (mais estavel no aiortc) e preserva H.264 como fallback."""
     try:
         codecs=RTCRtpSender.getCapabilities('video').codecs
-        preferred=[c for mime in ('video/H264','video/VP8') for c in codecs if c.mimeType==mime]
-        remaining=[c for c in codecs if c.mimeType not in ('video/H264','video/VP8')]
+        preferred=[c for mime in ('video/VP8','video/H264') for c in codecs if c.mimeType==mime]
+        remaining=[c for c in codecs if c.mimeType not in ('video/VP8','video/H264')]
         transceiver.setCodecPreferences(preferred+remaining)
     except Exception as exc:
         LOG.warning('preferencia de codec indisponivel: %s',exc)
@@ -99,7 +101,7 @@ def cap_video_sdp(sdp,kbps):
         if in_video and line.startswith(('b=AS:','b=TIAS:')): continue
         out.append(line)
         if in_video and not inserted and line.startswith('c='):
-            out.extend([f'b=AS:{kbps}',f'b=TIAS:{kbps*1000}']); inserted=True
+            out.append(f'b=AS:{kbps}'); inserted=True
     return '\r\n'.join(out)
 
 class Hub:
@@ -179,7 +181,11 @@ class Hub:
         """Fallback compatível, não usado pelo viewer novo."""
         c=self.cameras.get(r.match_info['cam_id'])
         if not c: raise web.HTTPNotFound(text='camera inexistente')
-        fps=max(1,min(10,int(r.query.get('fps',5)))); q=max(35,min(80,int(r.query.get('q',65)))); kbps=max(200,min(5000,int(r.query.get('bitrate_kbps',700)))); target_bytes=max(4000,int(kbps*1000/8/fps)); current_q=q
+        fps=max(1,min(30,int(r.query.get('fps',5))))
+        q=max(35,min(95,int(r.query.get('q',90))))
+        kbps=max(200,min(20000,int(r.query.get('bitrate_kbps',1500))))
+        target_bytes=max(8000,int(kbps*1000/8/fps))
+        current_q=q
         resp=web.StreamResponse(headers={'Content-Type':'multipart/x-mixed-replace; boundary=frame','Cache-Control':'no-store','X-Accel-Buffering':'no'}); await resp.prepare(r)
         try:
             while True:
@@ -189,7 +195,7 @@ class Hub:
                     if ok:
                         b=j.tobytes(); ratio=len(b)/target_bytes
                         if ratio>1.12: current_q=max(35,current_q-4)
-                        elif ratio<.72: current_q=min(q,current_q+2)
+                        elif ratio<.85: current_q=min(95,current_q+3)
                         await resp.write(b'--frame\r\nContent-Type: image/jpeg\r\n'+f'Content-Length: {len(b)}\r\n\r\n'.encode()+b+b'\r\n')
                 await asyncio.sleep(max(.001,1/fps-(time.monotonic()-st)))
         except (ConnectionResetError,BrokenPipeError,asyncio.CancelledError): pass
