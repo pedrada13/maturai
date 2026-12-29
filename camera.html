@@ -1,10 +1,104 @@
 <!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>MaturAI Câmera</title>
-<style>:root{--g:#70e000;--bg:#07110b;--muted:#9bb3a3}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#f4fff7;font:15px system-ui;min-height:100svh;overflow:hidden}video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:#020503}.veil{position:fixed;inset:0;background:linear-gradient(#0003,transparent 45%,#000d);pointer-events:none}.top,.bottom{position:fixed;left:16px;right:16px;z-index:2;display:flex;align-items:center;gap:9px;flex-wrap:wrap}.top{top:calc(14px + env(safe-area-inset-top))}.bottom{bottom:calc(16px + env(safe-area-inset-bottom))}.brand{font-weight:900}.pill,button,select,input{border:1px solid #ffffff20;background:#09130ddd;color:#fff;border-radius:14px;padding:10px 13px}button{font-weight:800}.primary,.active{background:var(--g)!important;color:#07110b!important}.pill{margin-left:auto;font-size:12px}.setup{position:fixed;inset:0;z-index:4;display:grid;place-items:center;background:radial-gradient(circle at 50% 20%,#173c23,#061009 55%);padding:24px}.card,.menu{background:#07100bf2;border:1px solid #ffffff18;border-radius:22px;padding:18px;box-shadow:0 25px 80px #0009}.card{width:min(480px,100%)}.row{display:flex;gap:10px}.row input{min-width:0;flex:1}.hidden{display:none!important}.stats{color:var(--muted);font-size:12px}.menu{position:fixed;right:16px;bottom:82px;width:min(380px,calc(100vw - 32px));z-index:5}.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}.field{margin-top:13px}.field label{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-bottom:7px}.field input{width:100%;accent-color:var(--g);padding:0}.hint{font-size:12px;color:var(--muted);line-height:1.45;margin-top:10px}</style></head>
-<body><video id="preview" autoplay muted playsinline></video><div class="veil"></div><div class="top"><span class="brand">MaturAI</span><span id="state" class="pill">desconectada</span></div><div class="bottom"><select id="devices"></select><button id="flip">Trocar câmera</button><button id="settings">Qualidade</button><button id="screen">Escurecer</button><span id="stats" class="stats"></span></div>
-<section id="setup" class="setup"><div class="card"><h1>Câmera MaturAI</h1><p>Transmissão WebRTC adaptativa dentro da tailnet, preservando FPS para o YOLO.</p><div class="row"><input id="camId" value="1" maxlength="32" aria-label="ID da câmera"><button id="start" class="primary">Transmitir</button></div><p id="error"></p></div></section>
+<style>
+:root{
+  --g:#5fa343;
+  --g-text:#07110b;
+  --bg:#07110b;
+  --video-bg:#020503;
+  --text:#f4fff7;
+  --muted:#9bb3a3;
+  --control-bg:#09130ddd;
+  --control-border:#ffffff20;
+  --control-text:#ffffff;
+  --card-bg:#07100bf2;
+  --card-border:#ffffff18;
+  --card-shadow:0 25px 80px #0009;
+  --setup-bg:radial-gradient(circle at 50% 20%,#173c23,#061009 55%);
+  --veil:linear-gradient(#0003,transparent 45%,#000d);
+  --brand-text:#f4fff7;
+}
+:root[data-theme="mint"]{
+  --g:#4F8F77;
+  --g-text:#F8F7F2;
+  --bg:#F8F7F2;
+  --video-bg:#2F3A35;
+  --text:#2F3A35;
+  --muted:#4F635B;
+  --control-bg:#F8F7F2ee;
+  --control-border:#A7D8C7;
+  --control-text:#2F3A35;
+  --card-bg:#DFF3EAf5;
+  --card-border:#A7D8C7;
+  --card-shadow:0 18px 50px #2f3a3522;
+  --setup-bg:radial-gradient(circle at 50% 15%,#DFF3EA,#F8F7F2 65%);
+  --veil:linear-gradient(#2f3a3544,transparent 45%,#2f3a3566);
+  --brand-text:#2F3A35;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui;min-height:100svh;overflow:hidden;transition:background .2s,color .2s}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;background:var(--video-bg)}
+.veil{position:fixed;inset:0;background:var(--veil);pointer-events:none}
+.top,.bottom{position:fixed;left:16px;right:16px;z-index:2;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.top{top:calc(14px + env(safe-area-inset-top))}
+.bottom{bottom:calc(16px + env(safe-area-inset-bottom))}
+.brand{font-weight:900;color:var(--brand-text)}
+:root[data-theme="mint"] .brand{background:#F8F7F2e6;padding:6px 11px;border-radius:12px;border:1px solid #A7D8C7}
+.pill,button,select,input{border:1px solid var(--control-border);background:var(--control-bg);color:var(--control-text);border-radius:14px;padding:10px 13px;font-family:inherit}
+button{font-weight:800;cursor:pointer}
+.primary,.active{background:var(--g)!important;color:var(--g-text)!important;border-color:transparent!important}
+.pill{margin-left:auto;font-size:12px}
+.theme-btn{font-size:12px;padding:8px 11px}
+.setup{position:fixed;inset:0;z-index:4;display:grid;place-items:center;background:var(--setup-bg);padding:24px}
+.card,.menu{background:var(--card-bg);border:1px solid var(--card-border);border-radius:22px;padding:18px;box-shadow:var(--card-shadow);color:var(--text)}
+.card{width:min(480px,100%)}
+.card h1{margin-top:0;color:var(--text)}
+.card p{color:var(--muted)}
+.setup-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.setup-head h1{margin:0}
+.row{display:flex;gap:10px}
+.row input{min-width:0;flex:1}
+:root[data-theme="mint"] .row input{background:#F8F7F2;border-color:#A7D8C7;color:#2F3A35}
+.hidden{display:none!important}
+.stats{color:var(--muted);font-size:12px}
+:root[data-theme="mint"] .stats{background:#F8F7F2e6;padding:5px 9px;border-radius:10px;border:1px solid #A7D8C7;color:#2F3A35}
+.menu{position:fixed;right:16px;bottom:82px;width:min(380px,calc(100vw - 32px));z-index:5}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}
+.field{margin-top:13px}
+.field label{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-bottom:7px}
+.field input{width:100%;accent-color:var(--g);padding:0}
+.field input[type="checkbox"]{width:auto}
+.hint{font-size:12px;color:var(--muted);line-height:1.45;margin-top:10px}
+#error{color:#c93c3c;font-weight:600;min-height:1.2em}
+</style></head>
+<body><video id="preview" autoplay muted playsinline></video><div class="veil"></div>
+<div class="top">
+  <span class="brand">MaturAI</span>
+  <span id="state" class="pill">desconectada</span>
+  <button id="themeBtn" type="button" class="theme-btn">Tema: Escuro</button>
+</div>
+<div class="bottom"><select id="devices"></select><button id="flip">Trocar câmera</button><button id="settings">Qualidade</button><button id="screen">Escurecer</button><span id="stats" class="stats"></span></div>
+<section id="setup" class="setup"><div class="card">
+  <div class="setup-head"><h1>Câmera MaturAI</h1><button id="themeBtnSetup" type="button" class="theme-btn">Tema: Escuro</button></div>
+  <p>Transmissão WebRTC adaptativa dentro da tailnet, preservando FPS para o YOLO.</p>
+  <div class="row"><input id="camId" value="1" maxlength="32" aria-label="ID da câmera"><button id="start" class="primary">Transmitir</button></div>
+  <p id="error"></p>
+</div></section>
 <aside id="menu" class="menu hidden"><b>Perfil máximo da transmissão</b><div class="field"><label><span>FPS</span><b id="fpsLabel"></b></label><div class="grid" id="fpsBtns"></div></div><div class="field"><label><span>Resolução</span><b id="resLabel"></b></label><div class="grid" id="resBtns"></div></div><div class="field"><label><span>Bitrate máximo</span><b id="brLabel"></b></label><input id="bitrate" type="range" min="300" max="8000" step="100"></div><label class="field"><input id="adaptive" type="checkbox"> Estabilização automática</label><div class="hint">A estabilização reduz bitrate e FPS somente quando detectar perda ou RTT alto. Ela volta gradualmente até o perfil escolhido. A conexão HTTPS/WebRTC via Tailscale não é alterada.</div></aside>
 <script>
 const $=s=>document.querySelector(s), video=$('#preview'), state=$('#state');
+function applyTheme(t){
+  const theme=t==='mint'?'mint':'dark';
+  document.documentElement.dataset.theme=theme;
+  localStorage.maturaiTheme=theme;
+  const label=theme==='mint'?'Tema: Menta':'Tema: Escuro';
+  $('#themeBtn').textContent=label;
+  $('#themeBtnSetup').textContent=label;
+}
+function toggleTheme(){applyTheme(document.documentElement.dataset.theme==='mint'?'dark':'mint')}
+$('#themeBtn').onclick=toggleTheme;
+$('#themeBtnSetup').onclick=toggleTheme;
+applyTheme(localStorage.maturaiTheme||'dark');
+
 const FPS=[5,10,15,24,30], RES={360:[640,360],540:[960,540],720:[1280,720],1080:[1920,1080],1440:[2560,1440]};
 let cfg={fps:+localStorage.maturaiFps||5,bitrate:+localStorage.maturaiBitrate||700,res:+localStorage.maturaiRes||540,adaptive:localStorage.maturaiAdaptive!=='0'};
 let pc,stream,sender,deviceId,statsTimer,reconnectTimer,reconnecting=false,lastNet=null,level=1,good=0;
