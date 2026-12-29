@@ -105,7 +105,7 @@ function stopPeer(){pcToken++;const old=pc;pc=null;if(old&&old.signalingState!==
 function waitIce(localPc,timeout=5000){if(localPc.iceGatheringState==='complete')return Promise.resolve();return new Promise(resolve=>{let done=false;const finish=()=>{if(done)return;done=true;clearTimeout(timer);localPc.removeEventListener('icegatheringstatechange',change);resolve()};const change=()=>{if(localPc.iceGatheringState==='complete')finish()};const timer=setTimeout(finish,timeout);localPc.addEventListener('icegatheringstatechange',change)})}
 async function startWebrtc(force=false){
  const key=`webrtc:${camId}:${cfg.fps}:${cfg.bitrate}`;
- if(!force&¤tKey===key&&pc&&['new','connecting','connected'].includes(pc.connectionState))return;
+ if(!force && currentKey===key && pc && ['new','connecting','connected'].includes(pc.connectionState))return;
  currentKey=key;clearTimeout(reconnectTimer);reconnectTimer=null;stopPeer();img.src='';img.classList.add('hidden');video.classList.remove('hidden');
  const token=pcToken,localPc=new RTCPeerConnection({bundlePolicy:'max-bundle'});pc=localPc;
  const transceiver=localPc.addTransceiver('video',{direction:'recvonly'});preferVideoCodecs(transceiver);
@@ -121,7 +121,7 @@ async function startWebrtc(force=false){
  }catch(e){if(pc===localPc){debugLog('webrtc.error',{message:e.message,state:localPc.signalingState});setState('erro: '+e.message.slice(0,70));scheduleReconnect()}}
 }
 function startMjpeg(force=false){
- const key=`mjpeg:${camId}:${cfg.fps}:${cfg.bitrate}`;if(!force&¤tKey===key&&img.src)return;currentKey=key;clearTimeout(reconnectTimer);reconnectTimer=null;stopPeer();video.classList.add('hidden');img.classList.remove('hidden');
+ const key=`mjpeg:${camId}:${cfg.fps}:${cfg.bitrate}`;if(!force && currentKey===key && img.src)return;currentKey=key;clearTimeout(reconnectTimer);reconnectTimer=null;stopPeer();video.classList.add('hidden');img.classList.remove('hidden');
  const url=`/api/mjpeg/${encodeURIComponent(camId)}?fps=${cfg.fps}&bitrate_kbps=${cfg.bitrate}&q=92&_=${Date.now()}`;img.onerror=()=>{setState('MJPEG desconectado');scheduleReconnect()};img.onload=()=>setState(`MJPEG · ${cfg.fps} fps`);img.src=url;debugLog('mjpeg.start',{url})
 }
 async function ensureStream(force=false){if(!camId)return;if(mode==='webrtc')await startWebrtc(force);else startMjpeg(force);startPolling();startStats()}
